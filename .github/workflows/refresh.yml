@@ -2,7 +2,7 @@ name: Refresh dashboard
 
 on:
   schedule:
-    - cron: "0 10 * * 0"   # Sundays, 10:00 UTC = 6:00 a.m. Eastern (5:00 a.m. in winter)
+    - cron: "0 10 * * *"   # every day, 10:00 UTC = 6:00 a.m. Eastern (5:00 a.m. in winter)
   workflow_dispatch:
     inputs:
       bootstrap:
@@ -45,7 +45,7 @@ jobs:
           git config user.email "dashboard-bot@users.noreply.github.com"
           mkdir -p data
           git add data docs
-          git diff --cached --quiet || git commit -m "Weekly refresh $(date -u +%F)"
+          git diff --cached --quiet || git commit -m "Daily refresh $(date -u +%F)"
           git push
 
       - uses: actions/upload-pages-artifact@v3

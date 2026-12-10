@@ -6,7 +6,7 @@
   ],
   "apify": {
     "actor": "apify~instagram-post-scraper",
-    "daily_lookback_days": 8,
+    "daily_lookback_days": 3,
     "daily_max_posts_per_page": 40,
     "bootstrap_lookback_days": 365,
     "bootstrap_max_posts_per_page": 400,
@@ -43,5 +43,14 @@
     "mindseticapp",
     "vdrophealth",
     "thesquatchallenge"
-  ]
+  ],
+  "slides": {
+    "enabled": true,
+    "min_score": 3,
+    "within_hours": 72,
+    "max_posts": 12,
+    "max_slides": 10,
+    "width": 720,
+    "keep_days": 14
+  }
 }

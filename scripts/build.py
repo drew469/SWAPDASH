@@ -151,8 +151,12 @@ def normalise(item, lookup):
     views = item.get("videoPlayCount") or item.get("videoViewCount") or None
     slides = len(item.get("childPosts") or []) or len(item.get("images") or []) or None
     caption = (item.get("caption") or "").strip()
+    slide_urls = [c.get("displayUrl") for c in (item.get("childPosts") or []) if c.get("displayUrl")]
+    if not slide_urls:
+        slide_urls = [u for u in (item.get("images") or []) if isinstance(u, str)]
 
     return {
+        "_slide_urls": slide_urls if kind == "carousel" else [],
         "code": item["shortCode"],
         "url": item.get("url") or f"https://www.instagram.com/p/{item['shortCode']}/",
         "owner": owner,
@@ -398,6 +402,59 @@ def sample_posts():
 
 
 # ---------------------------------------------------------------- render
+SLIDES = ROOT / "data" / "slides"
+
+
+def save_slides(scored, fresh, history):
+    """Keep readable copies of every slide of this week's outlier carousels, so the hook can be read
+    from the real image (never from the caption). Small files, kept slide_keep_days, then deleted."""
+    from PIL import Image
+    cfg = CONFIG.get("slides", {})
+    if not cfg.get("enabled", True):
+        return
+    urls = {p["code"]: p.get("_slide_urls") or [] for p in fresh}
+    min_score, within_h = cfg.get("min_score", 3), cfg.get("within_hours", 72)
+    max_posts, max_slides = cfg.get("max_posts", 12), cfg.get("max_slides", 10)
+    width, keep_days = cfg.get("width", 720), cfg.get("keep_days", 14)
+
+    def eligible(p):
+        return (p["kind"] == "carousel" and p.get("metric") == "likes" and (p.get("score") or 0) >= min_score
+                and (NOW - parse_ts(p["posted"])).total_seconds() / 3600 <= within_h)
+    targets = sorted([p for p in scored if eligible(p)], key=lambda p: -p["score"])[:max_posts]
+    SLIDES.mkdir(parents=True, exist_ok=True)
+    saved = 0
+    for p in targets:
+        code = p["code"]
+        folder = SLIDES / code
+        if len(list(folder.glob("*.jpg"))) >= min(len(urls.get(code, [])) or 99, max_slides) and folder.exists():
+            continue  # already saved
+        got = []
+        for i, u in enumerate((urls.get(code) or [])[:max_slides], 1):
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    img = Image.open(io.BytesIO(r.read())).convert("RGB")
+                img.thumbnail((width, width * 2))
+                folder.mkdir(parents=True, exist_ok=True)
+                target = folder / f"{i:02d}.jpg"
+                img.save(target, "JPEG", quality=72, optimize=True)
+                got.append(f"data/slides/{code}/{i:02d}.jpg")
+            except Exception as e:  # one slide failing must not stop the run
+                log(f"slide {code}/{i} failed: {e}")
+        if got:
+            saved += 1
+            history["posts"][code]["slide_images"] = got
+    # delete copies older than keep_days
+    cutoff = NOW - dt.timedelta(days=keep_days)
+    for folder in SLIDES.iterdir() if SLIDES.exists() else []:
+        post = history["posts"].get(folder.name)
+        if post is None or parse_ts(post["posted"]) < cutoff:
+            for f in folder.glob("*"): f.unlink()
+            folder.rmdir()
+            if post: post.pop("slide_images", None)
+    log(f"Saved slide images for {saved} outlier carousels")
+
+
 def render(posts, run_info):
     payload = {
         "title": CONFIG["dashboard_title"],
@@ -455,7 +512,7 @@ def main():
     if silent:
         log(f"No posts came back for: {', '.join(silent)}")
 
-    history = merge(filter_history(load_history()), fresh)
+    history = merge(filter_history(load_history()), [{k: v for k, v in p.items() if k != "_slide_urls"} for p in fresh])
     history["runs"] = (history.get("runs", []) + [{
         "at": NOW.isoformat(), "lookback_days": days, "raw_items": len(raw), "kept": len(fresh),
     }])[-60:]
@@ -463,6 +520,12 @@ def main():
     HISTORY_PATH.write_text(json.dumps(history, indent=1))
 
     scored = score_posts(history)
+    try:
+        save_slides(scored, fresh, history)
+        HISTORY_PATH.write_text(json.dumps(history, indent=1))
+        scored = score_posts(history)
+    except Exception as e:
+        log(f"slide step skipped: {e}")
     if args.no_thumbs:
         for p in scored:
             t = THUMBS / f"{p['code']}.jpg"
